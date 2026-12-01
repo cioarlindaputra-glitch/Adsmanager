@@ -2,7 +2,7 @@ import { createAuthClient } from '@neon/auth';
 
 const $ = function (s) { return document.querySelector(s); };
 const $$ = function (s) { return Array.from(document.querySelectorAll(s)); };
-let config, authClient, accessToken = '', isAdmin = false, brands = [], socialBrands = [], period = 'monthly';
+let config, authClient, accessToken = '', isAdmin = false, brands = [], socialBrands = [], period = 'monthly', viewerMonth = 'current';
 const fmt = function (n) { return 'Rp ' + Math.round(Number(n) || 0).toLocaleString('id-ID'); };
 const esc = function (s) { return String(s ?? '').replace(/[&<>"']/g, function (c) { return ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]; }); };
 function toast(message) {
@@ -55,10 +55,24 @@ function updateAccess() {
   if (!isAdmin && $('.page.active') && $('.page.active').id !== 'page-dashboard') navigate('dashboard');
   $('#adminbar').classList.toggle('visible', isAdmin);
   const dashboardFilters = $('#dashboardFilters');
-  if (dashboardFilters) dashboardFilters.style.display = isAdmin ? '' : 'none';
+  if (dashboardFilters) dashboardFilters.style.display = '';
+  const adminPeriodControls = $('#adminPeriodControls');
+  if (adminPeriodControls) adminPeriodControls.style.display = isAdmin ? 'flex' : 'none';
+  const viewerMonthControls = $('#viewerMonthControls');
+  if (viewerMonthControls) viewerMonthControls.style.display = isAdmin ? 'none' : 'flex';
+  updateViewerMonthButtons();
   $('#loginBtn').style.display = isAdmin ? 'none' : '';
   $('#logoutBtn').style.display = accessToken ? '' : 'none';
   renderBrands();
+}
+function updateViewerMonthButtons() {
+  const current = $('#viewerMonthCurrent');
+  const previous = $('#viewerMonthPrevious');
+  if (!current || !previous) return;
+  current.classList.toggle('primary', viewerMonth === 'current');
+  previous.classList.toggle('primary', viewerMonth === 'previous');
+  current.setAttribute('aria-pressed', viewerMonth === 'current' ? 'true' : 'false');
+  previous.setAttribute('aria-pressed', viewerMonth === 'previous' ? 'true' : 'false');
 }
 function navigate(page) {
   if (page !== 'dashboard' && !isAdmin) { toast('Login admin diperlukan'); page = 'dashboard'; }
@@ -73,12 +87,21 @@ async function load() {
     brands = result.brands || [];
     renderBrands();
     const now = new Date();
-    const end = now.toISOString().slice(0, 10);
-    const monthStart = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
-    const days = period === 'daily' ? 1 : 7;
-    const start = period === 'monthly'
-      ? monthStart.toISOString().slice(0, 10)
-      : new Date(now.getTime() - (days - 1) * 864e5).toISOString().slice(0, 10);
+    let end = now.toISOString().slice(0, 10);
+    let start;
+    if (!isAdmin) {
+      if (viewerMonth === 'previous') {
+        start = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 1, 1)).toISOString().slice(0, 10);
+        end = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 0)).toISOString().slice(0, 10);
+      } else {
+        start = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1)).toISOString().slice(0, 10);
+      }
+    } else {
+      const days = period === 'daily' ? 1 : 7;
+      start = period === 'monthly'
+        ? new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1)).toISOString().slice(0, 10)
+        : new Date(now.getTime() - (days - 1) * 864e5).toISOString().slice(0, 10);
+    }
     const query = new URLSearchParams({ start: start, end: end });
     const dashboard = await api('/api/dashboard?' + query.toString());
     renderDashboard(dashboard);
@@ -114,7 +137,7 @@ function renderDashboard(data) {
     return '<article class="stat"><div class="stathead">' + card[0] + '<span class="stat-icon">' + card[2] + '</span></div><div class="value">' + card[1] + '</div><div class="delta neutral">' + card[3] + '</div></article>';
   }).join('');
   $('#rangeLabel').textContent = data.start + ' – ' + data.end + ' · dibanding ' + data.previousStart + ' – ' + data.previousEnd;
-  $('#chartPeriod').textContent = period === 'daily' ? 'Hari ini' : period === 'monthly' ? 'Bulan ini' : '7 hari terakhir';
+  $('#chartPeriod').textContent = !isAdmin ? (viewerMonth === 'previous' ? 'Bulan kemarin' : 'Bulan ini') : period === 'daily' ? 'Hari ini' : period === 'monthly' ? 'Bulan ini' : '7 hari terakhir';
   $('#brandRows').innerHTML = (data.brands || []).map(function (brand) {
     const visitor = brand.website_visitors === null ? '—' : Number(brand.website_visitors).toLocaleString('id-ID');
     return '<tr><td><div class="brand-cell"><span class="branddot">' + esc(brand.short_name || brand.name.slice(0, 2)) + '</span>' + esc(brand.name) + '</div></td><td>' + fmt(brand.spend) + '</td><td>' + Number(brand.clicks || 0).toLocaleString('id-ID') + '</td><td>' + Number(brand.ctr || 0).toFixed(2) + '%</td><td>' + visitor + '</td><td>' + deltaLabel(brand.ctr_change_pct) + '</td><td><span class="status ' + (brand.connected ? 'live' : 'attn') + '">' + (brand.connected ? 'Terhubung' : 'Belum terhubung') + '</span></td></tr>';
@@ -288,6 +311,8 @@ $('#logoutBtn').onclick = async function () {
 $$('.nav button').forEach(function (button) { button.onclick = function () { navigate(button.dataset.page); }; });
 $$('[data-goto]').forEach(function (button) { button.onclick = function () { navigate(button.dataset.goto); }; });
 $('#period').onchange = function (event) { period = event.target.value; load(); };
+$('#viewerMonthCurrent').onclick = function () { viewerMonth = 'current'; updateViewerMonthButtons(); load(); };
+$('#viewerMonthPrevious').onclick = function () { viewerMonth = 'previous'; updateViewerMonthButtons(); load(); };
 $('#socialPeriod').onchange = function () { load(); };
 $('#brandSearch').oninput = renderBrands;
 $('#hamb').onclick = function () { $('#sidebar').classList.toggle('open'); };
