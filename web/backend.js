@@ -2,7 +2,7 @@ import { createAuthClient } from '@neon/auth';
 
 const $ = function (s) { return document.querySelector(s); };
 const $$ = function (s) { return Array.from(document.querySelectorAll(s)); };
-let config, authClient, accessToken = '', isAdmin = false, brands = [], socialBrands = [], period = 'monthly', viewerMonth = 'current';
+let config, authClient, accessToken = '', isAdmin = false, brands = [], socialBrands = [], reportMonth = (function () { const d = new Date(); return d.getUTCFullYear() + '-' + String(d.getUTCMonth() + 1).padStart(2, '0'); })();
 const fmt = function (n) { return 'Rp ' + Math.round(Number(n) || 0).toLocaleString('id-ID'); };
 const esc = function (s) { return String(s ?? '').replace(/[&<>"']/g, function (c) { return ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]; }); };
 function toast(message) {
@@ -56,23 +56,27 @@ function updateAccess() {
   $('#adminbar').classList.toggle('visible', isAdmin);
   const dashboardFilters = $('#dashboardFilters');
   if (dashboardFilters) dashboardFilters.style.display = '';
-  const adminPeriodControls = $('#adminPeriodControls');
-  if (adminPeriodControls) adminPeriodControls.style.display = isAdmin ? 'flex' : 'none';
-  const viewerMonthControls = $('#viewerMonthControls');
-  if (viewerMonthControls) viewerMonthControls.style.display = isAdmin ? 'none' : 'flex';
-  updateViewerMonthButtons();
+  const rangeLabel = $('#rangeLabel');
+  if (rangeLabel) rangeLabel.style.display = isAdmin ? '' : 'none';
   $('#loginBtn').style.display = isAdmin ? 'none' : '';
   $('#logoutBtn').style.display = accessToken ? '' : 'none';
   renderBrands();
 }
-function updateViewerMonthButtons() {
-  const current = $('#viewerMonthCurrent');
-  const previous = $('#viewerMonthPrevious');
-  if (!current || !previous) return;
-  current.classList.toggle('primary', viewerMonth === 'current');
-  previous.classList.toggle('primary', viewerMonth === 'previous');
-  current.setAttribute('aria-pressed', viewerMonth === 'current' ? 'true' : 'false');
-  previous.setAttribute('aria-pressed', viewerMonth === 'previous' ? 'true' : 'false');
+function populateReportMonths() {
+  const select = $('#reportMonth');
+  if (!select) return;
+  const now = new Date();
+  const current = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
+  const options = [];
+  for (let offset = 0; offset < 24; offset++) {
+    const month = new Date(Date.UTC(current.getUTCFullYear(), current.getUTCMonth() - offset, 1));
+    const value = month.getUTCFullYear() + '-' + String(month.getUTCMonth() + 1).padStart(2, '0');
+    const label = month.toLocaleDateString('id-ID', { month: 'long', year: 'numeric', timeZone: 'UTC' });
+    options.push('<option value="' + value + '">' + esc(label) + '</option>');
+  }
+  select.innerHTML = options.join('');
+  if (!options.some(function (option) { return option.includes('value="' + reportMonth + '"'); })) reportMonth = current.getUTCFullYear() + '-' + String(current.getUTCMonth() + 1).padStart(2, '0');
+  select.value = reportMonth;
 }
 function navigate(page) {
   if (page !== 'dashboard' && !isAdmin) { toast('Login admin diperlukan'); page = 'dashboard'; }
@@ -87,21 +91,11 @@ async function load() {
     brands = result.brands || [];
     renderBrands();
     const now = new Date();
-    let end = now.toISOString().slice(0, 10);
-    let start;
-    if (!isAdmin) {
-      if (viewerMonth === 'previous') {
-        start = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 1, 1)).toISOString().slice(0, 10);
-        end = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 0)).toISOString().slice(0, 10);
-      } else {
-        start = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1)).toISOString().slice(0, 10);
-      }
-    } else {
-      const days = period === 'daily' ? 1 : 7;
-      start = period === 'monthly'
-        ? new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1)).toISOString().slice(0, 10)
-        : new Date(now.getTime() - (days - 1) * 864e5).toISOString().slice(0, 10);
-    }
+    const parts = reportMonth.split('-').map(Number);
+    const year = parts[0], month = parts[1];
+    const start = new Date(Date.UTC(year, month - 1, 1)).toISOString().slice(0, 10);
+    let end = new Date(Date.UTC(year, month, 0)).toISOString().slice(0, 10);
+    if (year === now.getUTCFullYear() && month === now.getUTCMonth() + 1) end = now.toISOString().slice(0, 10);
     const query = new URLSearchParams({ start: start, end: end });
     const dashboard = await api('/api/dashboard?' + query.toString());
     renderDashboard(dashboard);
@@ -137,7 +131,8 @@ function renderDashboard(data) {
     return '<article class="stat"><div class="stathead">' + card[0] + '<span class="stat-icon">' + card[2] + '</span></div><div class="value">' + card[1] + '</div><div class="delta neutral">' + card[3] + '</div></article>';
   }).join('');
   $('#rangeLabel').textContent = data.start + ' – ' + data.end + ' · dibanding ' + data.previousStart + ' – ' + data.previousEnd;
-  $('#chartPeriod').textContent = !isAdmin ? (viewerMonth === 'previous' ? 'Bulan kemarin' : 'Bulan ini') : period === 'daily' ? 'Hari ini' : period === 'monthly' ? 'Bulan ini' : '7 hari terakhir';
+  const monthPicker = $('#reportMonth');
+  $('#chartPeriod').textContent = monthPicker && monthPicker.selectedOptions.length ? monthPicker.selectedOptions[0].textContent : 'Bulanan';
   $('#brandRows').innerHTML = (data.brands || []).map(function (brand) {
     const visitor = brand.website_visitors === null ? '—' : Number(brand.website_visitors).toLocaleString('id-ID');
     return '<tr><td><div class="brand-cell"><span class="branddot">' + esc(brand.short_name || brand.name.slice(0, 2)) + '</span>' + esc(brand.name) + '</div></td><td>' + fmt(brand.spend) + '</td><td>' + Number(brand.clicks || 0).toLocaleString('id-ID') + '</td><td>' + Number(brand.ctr || 0).toFixed(2) + '%</td><td>' + visitor + '</td><td>' + deltaLabel(brand.ctr_change_pct) + '</td><td><span class="status ' + (brand.connected ? 'live' : 'attn') + '">' + (brand.connected ? 'Terhubung' : 'Belum terhubung') + '</span></td></tr>';
@@ -310,9 +305,7 @@ $('#logoutBtn').onclick = async function () {
 };
 $$('.nav button').forEach(function (button) { button.onclick = function () { navigate(button.dataset.page); }; });
 $$('[data-goto]').forEach(function (button) { button.onclick = function () { navigate(button.dataset.goto); }; });
-$('#period').onchange = function (event) { period = event.target.value; load(); };
-$('#viewerMonthCurrent').onclick = function () { viewerMonth = 'current'; updateViewerMonthButtons(); load(); };
-$('#viewerMonthPrevious').onclick = function () { viewerMonth = 'previous'; updateViewerMonthButtons(); load(); };
+$('#reportMonth').onchange = function (event) { reportMonth = event.target.value; load(); };
 $('#socialPeriod').onchange = function () { load(); };
 $('#brandSearch').oninput = renderBrands;
 $('#hamb').onclick = function () { $('#sidebar').classList.toggle('open'); };
@@ -332,6 +325,7 @@ async function init() {
     authClient = createAuthClient(config.neonAuthBaseUrl);
     const badge = $('.demo-pill');
     if (badge) badge.textContent = '● NEON · META INSIGHT';
+    populateReportMonths();
     await refreshAuth();
     await load();
     handlePasswordResetLink();
