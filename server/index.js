@@ -254,9 +254,13 @@ app.get('/api/brands', async function (req, res) {
 app.get('/api/dashboard', async function (req, res) {
   try {
     if (!pool) return json(res, 503, { error: 'Database Neon belum dikonfigurasi' });
+    let isDashboardAdmin = false;
     try {
       const user = await currentUser(req);
-      if (user && (await ensureProfile(user)).role === 'admin') await syncStaleMetaConnections();
+      if (user && (await ensureProfile(user)).role === 'admin') {
+        isDashboardAdmin = true;
+        await syncStaleMetaConnections();
+      }
     } catch (syncError) { console.error('Dashboard Meta sync check failed:', syncError.message); }
     const start = req.query.start, end = req.query.end;
     if (!/^\d{4}-\d{2}-\d{2}$/.test(start || '') || !/^\d{4}-\d{2}-\d{2}$/.test(end || '') || start > end)
@@ -285,7 +289,12 @@ app.get('/api/dashboard', async function (req, res) {
     });
     const totals = brands.reduce(function (a, b) { return { spend: a.spend + b.spend, clicks: a.clicks + b.clicks, impressions: a.impressions + b.impressions }; }, { spend: 0, clicks: 0, impressions: 0 });
     totals.ctr = totals.impressions ? 100 * totals.clicks / totals.impressions : 0;
-    return json(res, 200, { start: start, end: end, previousStart: previousStart, previousEnd: previousEnd, brands: brands, totals: totals, note: 'Data dihitung dari akun Meta yang sudah tersambung. Pengunjung website perlu integrasi GA4.' });
+    let dailyClicks = null;
+    if (isDashboardAdmin) {
+      const dailyResult = await pool.query('SELECT day::text AS day, COALESCE(SUM(link_clicks),0)::bigint AS clicks FROM public.daily_metrics WHERE day BETWEEN $1::date AND $2::date GROUP BY day ORDER BY day', [start, end]);
+      dailyClicks = dailyResult.rows.map(function (row) { return { day: row.day, clicks: Number(row.clicks || 0) }; });
+    }
+    return json(res, 200, { start: start, end: end, previousStart: previousStart, previousEnd: previousEnd, brands: brands, totals: totals, dailyClicks: dailyClicks, note: 'Data dihitung dari akun Meta yang sudah tersambung. Pengunjung website perlu integrasi GA4.' });
   } catch (error) { console.error(error); return json(res, 500, { error: 'Gagal memuat metrik dashboard.' }); }
 });
 
