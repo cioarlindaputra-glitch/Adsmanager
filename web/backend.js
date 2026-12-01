@@ -58,6 +58,8 @@ function updateAccess() {
   if (dashboardFilters) dashboardFilters.style.display = '';
   const rangeLabel = $('#rangeLabel');
   if (rangeLabel) rangeLabel.style.display = isAdmin ? '' : 'none';
+  const dailyClicksPanel = $('#dailyClicksPanel');
+  if (dailyClicksPanel) dailyClicksPanel.style.display = isAdmin ? '' : 'none';
   $('#loginBtn').style.display = isAdmin ? 'none' : '';
   $('#logoutBtn').style.display = accessToken ? '' : 'none';
   renderBrands();
@@ -139,8 +141,31 @@ function renderDashboard(data) {
   }).join('');
   $('.chart').innerHTML = '<div class="muted" style="padding:50px 20px">Grafik akan terisi setelah data Meta masuk.</div>';
   $('#bars').innerHTML = '<div class="muted">Grafik akan terisi setelah data Meta masuk.</div>';
+  if (isAdmin) renderDailyClicks(data.dailyClicks || [], data.start, data.end);
   const notice = $('.notice');
   if (notice) notice.innerHTML = '<span class="i">●</span><div><strong>Dashboard data aktual.</strong> ' + esc(data.note || '') + '</div>';
+}
+function renderDailyClicks(points, start, end) {
+  const chart = $('#dailyClicksChart'), rows = $('#dailyClickRows');
+  if (!chart || !rows) return;
+  const values = new Map((points || []).map(function (point) { return [point.day, Number(point.clicks || 0)]; }));
+  const dates = [];
+  for (let timestamp = Date.parse(start + 'T00:00:00Z'); timestamp <= Date.parse(end + 'T00:00:00Z'); timestamp += 86400000) {
+    const day = new Date(timestamp).toISOString().slice(0, 10);
+    dates.push({ day: day, clicks: values.get(day) || 0 });
+  }
+  const total = dates.reduce(function (sum, item) { return sum + item.clicks; }, 0);
+  const maximum = Math.max(0, ...dates.map(function (item) { return item.clicks; }));
+  const average = dates.length ? (total / dates.length).toFixed(1) : '0';
+  $('#dailyClickSummary').textContent = total.toLocaleString('id-ID') + ' klik total · rata-rata ' + average + ' per hari';
+  chart.innerHTML = dates.map(function (item) {
+    const height = maximum ? Math.max(4, Math.round(110 * item.clicks / maximum)) : 4;
+    const dayNumber = Number(item.day.slice(8, 10));
+    return '<div title="' + item.day + ': ' + item.clicks.toLocaleString('id-ID') + ' klik" style="flex:0 0 29px;display:flex;flex-direction:column;align-items:center;justify-content:flex-end;height:145px;gap:7px"><span style="font-size:10px;color:#9aa8ba">' + item.clicks.toLocaleString('id-ID') + '</span><i style="display:block;width:17px;height:' + height + 'px;background:#c4f36b;border-radius:5px 5px 1px 1px"></i><small style="font-size:9px;color:#8996a8">' + dayNumber + '</small></div>';
+  }).join('');
+  rows.innerHTML = dates.map(function (item) {
+    return '<tr><td>' + item.day + '</td><td>' + item.clicks.toLocaleString('id-ID') + '</td></tr>';
+  }).join('') || '<tr><td colspan="2">Belum ada data pada periode ini.</td></tr>';
 }
 function renderBrands() {
   const search = ($('#brandSearch') && $('#brandSearch').value || '').toLowerCase();
