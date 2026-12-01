@@ -2,7 +2,7 @@ import { createAuthClient } from '@neon/auth';
 
 const $ = function (s) { return document.querySelector(s); };
 const $$ = function (s) { return Array.from(document.querySelectorAll(s)); };
-let config, authClient, accessToken = '', isAdmin = false, brands = [], socialBrands = [], reportMonth = (function () { const d = new Date(); return d.getUTCFullYear() + '-' + String(d.getUTCMonth() + 1).padStart(2, '0'); })();
+let config, authClient, accessToken = '', isAdmin = false, brands = [], socialBrands = [], dailyClickBrand = 'all', reportMonth = (function () { const d = new Date(); return d.getUTCFullYear() + '-' + String(d.getUTCMonth() + 1).padStart(2, '0'); })();
 const fmt = function (n) { return 'Rp ' + Math.round(Number(n) || 0).toLocaleString('id-ID'); };
 const esc = function (s) { return String(s ?? '').replace(/[&<>"']/g, function (c) { return ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]; }); };
 function toast(message) {
@@ -141,14 +141,30 @@ function renderDashboard(data) {
   }).join('');
   $('.chart').innerHTML = '<div class="muted" style="padding:50px 20px">Grafik akan terisi setelah data Meta masuk.</div>';
   $('#bars').innerHTML = '<div class="muted">Grafik akan terisi setelah data Meta masuk.</div>';
-  if (isAdmin) renderDailyClicks(data.dailyClicks || [], data.start, data.end);
+  if (isAdmin) renderDailyClicks(data.dailyClicks || [], data.brands || [], data.start, data.end);
   const notice = $('.notice');
   if (notice) notice.innerHTML = '<span class="i">●</span><div><strong>Dashboard data aktual.</strong> ' + esc(data.note || '') + '</div>';
 }
-function renderDailyClicks(points, start, end) {
-  const chart = $('#dailyClicksChart'), rows = $('#dailyClickRows');
-  if (!chart || !rows) return;
-  const values = new Map((points || []).map(function (point) { return [point.day, Number(point.clicks || 0)]; }));
+function renderDailyClicks(points, brandList, start, end) {
+  const chart = $('#dailyClicksChart'), rows = $('#dailyClickRows'), selector = $('#dailyClickBrandSelect');
+  if (!chart || !rows || !selector) return;
+  const selectedId = selector.value || dailyClickBrand;
+  const options = ['<option value="all">Semua brand</option>'].concat((brandList || []).map(function (brand) {
+    return '<option value="' + esc(String(brand.id)) + '">' + esc(brand.name) + '</option>';
+  }));
+  selector.innerHTML = options.join('');
+  selector.value = selectedId === 'all' || (brandList || []).some(function (brand) { return String(brand.id) === selectedId; }) ? selectedId : 'all';
+  dailyClickBrand = selector.value;
+  selector.onchange = function () {
+    dailyClickBrand = selector.value;
+    renderDailyClicks(points, brandList, start, end);
+  };
+  const selectedBrand = (brandList || []).find(function (brand) { return String(brand.id) === dailyClickBrand; });
+  const chosenPoints = dailyClickBrand === 'all'
+    ? (points || [])
+    : (points || []).filter(function (point) { return String(point.brand_id) === dailyClickBrand; });
+  const values = new Map();
+  chosenPoints.forEach(function (point) { values.set(point.day, (values.get(point.day) || 0) + Number(point.clicks || 0)); });
   const dates = [];
   for (let timestamp = Date.parse(start + 'T00:00:00Z'); timestamp <= Date.parse(end + 'T00:00:00Z'); timestamp += 86400000) {
     const day = new Date(timestamp).toISOString().slice(0, 10);
@@ -157,7 +173,8 @@ function renderDailyClicks(points, start, end) {
   const total = dates.reduce(function (sum, item) { return sum + item.clicks; }, 0);
   const maximum = Math.max(0, ...dates.map(function (item) { return item.clicks; }));
   const average = dates.length ? (total / dates.length).toFixed(1) : '0';
-  $('#dailyClickSummary').textContent = total.toLocaleString('id-ID') + ' klik total · rata-rata ' + average + ' per hari';
+  const brandLabel = selectedBrand ? selectedBrand.name : 'Semua brand';
+  $('#dailyClickSummary').textContent = brandLabel + ' · ' + total.toLocaleString('id-ID') + ' klik · rata-rata ' + average + ' per hari';
   chart.innerHTML = dates.map(function (item) {
     const height = maximum ? Math.max(4, Math.round(110 * item.clicks / maximum)) : 4;
     const dayNumber = Number(item.day.slice(8, 10));
