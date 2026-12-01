@@ -291,8 +291,8 @@ app.get('/api/dashboard', async function (req, res) {
     totals.ctr = totals.impressions ? 100 * totals.clicks / totals.impressions : 0;
     let dailyClicks = null;
     if (isDashboardAdmin) {
-      const dailyResult = await pool.query('SELECT day::text AS day, COALESCE(SUM(link_clicks),0)::bigint AS clicks FROM public.daily_metrics WHERE day BETWEEN $1::date AND $2::date GROUP BY day ORDER BY day', [start, end]);
-      dailyClicks = dailyResult.rows.map(function (row) { return { day: row.day, clicks: Number(row.clicks || 0) }; });
+      const dailyResult = await pool.query('SELECT b.id AS brand_id,b.name AS brand_name,dm.day::text AS day,COALESCE(SUM(dm.link_clicks),0)::bigint AS clicks FROM public.daily_metrics dm JOIN public.brands b ON b.id=dm.brand_id WHERE dm.day BETWEEN $1::date AND $2::date GROUP BY b.id,b.name,b.created_at,dm.day ORDER BY b.created_at,dm.day', [start, end]);
+      dailyClicks = dailyResult.rows.map(function (row) { return { brand_id: String(row.brand_id), brand_name: row.brand_name, day: row.day, clicks: Number(row.clicks || 0) }; });
     }
     return json(res, 200, { start: start, end: end, previousStart: previousStart, previousEnd: previousEnd, brands: brands, totals: totals, dailyClicks: dailyClicks, note: 'Data dihitung dari akun Meta yang sudah tersambung. Pengunjung website perlu integrasi GA4.' });
   } catch (error) { console.error(error); return json(res, 500, { error: 'Gagal memuat metrik dashboard.' }); }
