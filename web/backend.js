@@ -60,6 +60,8 @@ function updateAccess() {
   if (rangeLabel) rangeLabel.style.display = isAdmin ? '' : 'none';
   const dailyClicksPanel = $('#dailyClicksPanel');
   if (dailyClicksPanel) dailyClicksPanel.style.display = isAdmin ? '' : 'none';
+  const syncMetaBtn = $('#syncMetaBtn');
+  if (syncMetaBtn) syncMetaBtn.style.display = isAdmin ? '' : 'none';
   $('#loginBtn').style.display = isAdmin ? 'none' : '';
   $('#logoutBtn').style.display = accessToken ? '' : 'none';
   renderBrands();
@@ -142,6 +144,7 @@ function renderDashboard(data) {
   $('.chart').innerHTML = '<div class="muted" style="padding:50px 20px">Grafik akan terisi setelah data Meta masuk.</div>';
   $('#bars').innerHTML = '<div class="muted">Grafik akan terisi setelah data Meta masuk.</div>';
   if (isAdmin) renderDailyClicks(data.dailyClicks || [], data.brands || [], data.start, data.end);
+  renderAdsetBreakdown(data.campaigns || [], data.adsets || [], data.brands || []);
   const notice = $('.notice');
   if (notice) notice.innerHTML = '<span class="i">●</span><div><strong>Dashboard data aktual.</strong> ' + esc(data.note || '') + '</div>';
 }
@@ -183,6 +186,35 @@ function renderDailyClicks(points, brandList, start, end) {
   rows.innerHTML = dates.map(function (item) {
     return '<tr><td>' + item.day + '</td><td>' + item.clicks.toLocaleString('id-ID') + '</td></tr>';
   }).join('') || '<tr><td colspan="2">Belum ada data pada periode ini.</td></tr>';
+}
+function renderAdsetBreakdown(campaigns, adsets, brandList) {
+  const selector = $('#adsetBrandSelect'), rows = $('#adsetRows');
+  if (!selector || !rows) return;
+  const selectedId = selector.value || 'all';
+  selector.innerHTML = ['<option value="all">Semua brand</option>'].concat((brandList || []).map(function (brand) {
+    return '<option value="' + esc(String(brand.id)) + '">' + esc(brand.name) + '</option>';
+  })).join('');
+  selector.value = selectedId === 'all' || (brandList || []).some(function (brand) { return String(brand.id) === selectedId; }) ? selectedId : 'all';
+  selector.onchange = function () { renderAdsetBreakdown(campaigns, adsets, brandList); };
+  const allowed = function (row) { return selector.value === 'all' || String(row.brand_id) === selector.value; };
+  const selectedCampaigns = (campaigns || []).filter(allowed);
+  const selectedAdsets = (adsets || []).filter(allowed);
+  const key = function (row) { return row.brand_id + '|' + row.campaign_id; };
+  const groupedSets = new Map();
+  selectedAdsets.forEach(function (row) {
+    const k = key(row);
+    if (!groupedSets.has(k)) groupedSets.set(k, []);
+    groupedSets.get(k).push(row);
+  });
+  const output = [];
+  selectedCampaigns.forEach(function (campaign) {
+    const sets = groupedSets.get(key(campaign)) || [];
+    output.push('<tr class="campaign-summary"><td>' + esc(campaign.brand_name) + '</td><td><strong>' + esc(campaign.campaign_name || campaign.campaign_id) + '</strong></td><td>Total · ' + sets.length + ' ad set</td><td><strong>' + fmt(campaign.spend) + '</strong></td><td>' + Number(campaign.clicks || 0).toLocaleString('id-ID') + '</td><td>' + Number(campaign.ctr || 0).toFixed(2) + '%</td></tr>');
+    sets.forEach(function (set) {
+      output.push('<tr><td></td><td class="muted">↳ ad set</td><td>' + esc(set.adset_name || set.adset_id) + '</td><td>' + fmt(set.spend) + '</td><td>' + Number(set.clicks || 0).toLocaleString('id-ID') + '</td><td>' + Number(set.ctr || 0).toFixed(2) + '%</td></tr>');
+    });
+  });
+  rows.innerHTML = output.join('') || '<tr><td colspan="6">Belum ada data campaign/ad set pada bulan ini. Tekan “Sinkronkan Meta” jika ingin menarik data terbaru.</td></tr>';
 }
 function renderBrands() {
   const search = ($('#brandSearch') && $('#brandSearch').value || '').toLowerCase();
@@ -348,6 +380,13 @@ $('#logoutBtn').onclick = async function () {
 $$('.nav button').forEach(function (button) { button.onclick = function () { navigate(button.dataset.page); }; });
 $$('[data-goto]').forEach(function (button) { button.onclick = function () { navigate(button.dataset.goto); }; });
 $('#reportMonth').onchange = function (event) { reportMonth = event.target.value; load(); };
+$('#syncMetaBtn').onclick = async function () {
+  const button = $('#syncMetaBtn');
+  button.disabled = true; button.textContent = 'Menyinkronkan…';
+  try { await api('/api/meta/sync', { method: 'POST' }); toast('Data Meta dan ad set diperbarui.'); await load(); }
+  catch (error) { toast(error.message || 'Sinkronisasi Meta gagal.'); }
+  finally { button.disabled = false; button.textContent = 'Sinkronkan Meta'; }
+};
 $('#socialPeriod').onchange = function () { load(); };
 $('#brandSearch').oninput = renderBrands;
 $('#hamb').onclick = function () { $('#sidebar').classList.toggle('open'); };
