@@ -144,7 +144,7 @@ function renderDashboard(data) {
   $('.chart').innerHTML = '<div class="muted" style="padding:50px 20px">Grafik akan terisi setelah data Meta masuk.</div>';
   $('#bars').innerHTML = '<div class="muted">Grafik akan terisi setelah data Meta masuk.</div>';
   if (isAdmin) renderDailyClicks(data.dailyClicks || [], data.brands || [], data.start, data.end);
-  renderAdsetBreakdown(data.campaigns || [], data.adsets || [], data.brands || []);
+  renderAdsetBreakdown(data.campaigns || [], data.adsets || [], data.brands || [], data.creatives || []);
   const notice = $('.notice');
   if (notice) notice.innerHTML = '<span class="i">●</span><div><strong>Dashboard data aktual.</strong> ' + esc(data.note || '') + '</div>';
 }
@@ -187,7 +187,7 @@ function renderDailyClicks(points, brandList, start, end) {
     return '<tr><td>' + item.day + '</td><td>' + item.clicks.toLocaleString('id-ID') + '</td></tr>';
   }).join('') || '<tr><td colspan="2">Belum ada data pada periode ini.</td></tr>';
 }
-function renderAdsetBreakdown(campaigns, adsets, brandList) {
+function renderAdsetBreakdown(campaigns, adsets, brandList, creatives) {
   const selector = $('#adsetBrandSelect'), rows = $('#adsetRows');
   if (!selector || !rows) return;
   const selectedId = selector.value || 'all';
@@ -195,26 +195,46 @@ function renderAdsetBreakdown(campaigns, adsets, brandList) {
     return '<option value="' + esc(String(brand.id)) + '">' + esc(brand.name) + '</option>';
   })).join('');
   selector.value = selectedId === 'all' || (brandList || []).some(function (brand) { return String(brand.id) === selectedId; }) ? selectedId : 'all';
-  selector.onchange = function () { renderAdsetBreakdown(campaigns, adsets, brandList); };
+  selector.onchange = function () { renderAdsetBreakdown(campaigns, adsets, brandList, creatives); };
   const allowed = function (row) { return selector.value === 'all' || String(row.brand_id) === selector.value; };
   const selectedCampaigns = (campaigns || []).filter(allowed);
   const selectedAdsets = (adsets || []).filter(allowed);
-  const key = function (row) { return row.brand_id + '|' + row.campaign_id; };
-  const groupedSets = new Map();
+  const selectedCreatives = (creatives || []).filter(allowed);
+  const campaignKey = function (row) { return row.brand_id + '|' + row.campaign_id; };
+  const setKey = function (row) { return row.brand_id + '|' + row.adset_id; };
+  const groupedSets = new Map(), groupedCreatives = new Map();
   selectedAdsets.forEach(function (row) {
-    const k = key(row);
-    if (!groupedSets.has(k)) groupedSets.set(k, []);
-    groupedSets.get(k).push(row);
+    const key = campaignKey(row);
+    if (!groupedSets.has(key)) groupedSets.set(key, []);
+    groupedSets.get(key).push(row);
   });
+  selectedCreatives.forEach(function (row) {
+    const key = setKey(row);
+    if (!groupedCreatives.has(key)) groupedCreatives.set(key, []);
+    groupedCreatives.get(key).push(row);
+  });
+  function creativeMarkup(row) {
+    const spec = row.object_story_spec || {};
+    const link = spec.link_data || spec.photo_data || {};
+    const video = spec.video_data || {};
+    const image = row.thumbnail_url || row.image_url || link.picture || video.image_url || '';
+    const label = row.ad_name || row.creative_name || row.creative_title || row.ad_id;
+    const title = row.creative_title || link.name || video.title || '';
+    const body = row.creative_body || link.message || video.message || '';
+    const imageMarkup = image ? '<img src="' + esc(image) + '" alt="" loading="lazy" style="width:54px;height:54px;object-fit:cover;border-radius:7px;border:1px solid #293648;flex:0 0 54px">' : '<span style="width:54px;height:54px;border-radius:7px;background:#202b39;display:grid;place-items:center;flex:0 0 54px">▧</span>';
+    return '<div style="display:flex;gap:9px;align-items:center;min-width:210px;max-width:340px;margin:4px 0">' + imageMarkup + '<div style="min-width:0"><strong style="display:block;white-space:normal">' + esc(label) + '</strong>' + (title ? '<small class="muted" style="display:block;white-space:normal">' + esc(title) + '</small>' : '') + (body ? '<small class="muted" style="display:block;white-space:normal;max-height:34px;overflow:hidden">' + esc(body) + '</small>' : '') + '<small class="muted" style="display:block">' + esc(row.effective_status || 'Status tidak tersedia') + '</small></div></div>';
+  }
   const output = [];
   selectedCampaigns.forEach(function (campaign) {
-    const sets = groupedSets.get(key(campaign)) || [];
-    output.push('<tr class="campaign-summary"><td>' + esc(campaign.brand_name) + '</td><td><strong>' + esc(campaign.campaign_name || campaign.campaign_id) + '</strong></td><td>Total · ' + sets.length + ' ad set</td><td><strong>' + fmt(campaign.spend) + '</strong></td><td>' + Number(campaign.clicks || 0).toLocaleString('id-ID') + '</td><td>' + Number(campaign.ctr || 0).toFixed(2) + '%</td></tr>');
+    const sets = groupedSets.get(campaignKey(campaign)) || [];
+    output.push('<tr class="campaign-summary"><td>' + esc(campaign.brand_name) + '</td><td><strong>' + esc(campaign.campaign_name || campaign.campaign_id) + '</strong></td><td>Total · ' + sets.length + ' ad set</td><td>' + sets.reduce(function (count, set) { return count + (groupedCreatives.get(setKey(set)) || []).length; }, 0) + ' creative</td><td><strong>' + fmt(campaign.spend) + '</strong></td><td>' + Number(campaign.clicks || 0).toLocaleString('id-ID') + '</td><td>' + Number(campaign.ctr || 0).toFixed(2) + '%</td></tr>');
     sets.forEach(function (set) {
-      output.push('<tr><td></td><td class="muted">↳ ad set</td><td>' + esc(set.adset_name || set.adset_id) + '</td><td>' + fmt(set.spend) + '</td><td>' + Number(set.clicks || 0).toLocaleString('id-ID') + '</td><td>' + Number(set.ctr || 0).toFixed(2) + '%</td></tr>');
+      const assets = groupedCreatives.get(setKey(set)) || [];
+      const creativeCell = assets.length ? assets.map(creativeMarkup).join('') : '<span class="muted">Creative belum terbaca dari Meta</span>';
+      output.push('<tr><td></td><td class="muted">↳ ad set</td><td>' + esc(set.adset_name || set.adset_id) + '</td><td>' + creativeCell + '</td><td>' + fmt(set.spend) + '</td><td>' + Number(set.clicks || 0).toLocaleString('id-ID') + '</td><td>' + Number(set.ctr || 0).toFixed(2) + '%</td></tr>');
     });
   });
-  rows.innerHTML = output.join('') || '<tr><td colspan="6">Belum ada data campaign/ad set pada bulan ini. Tekan “Sinkronkan Meta” jika ingin menarik data terbaru.</td></tr>';
+  rows.innerHTML = output.join('') || '<tr><td colspan="7">Belum ada data campaign/ad set pada bulan ini. Tekan “Sinkronkan Meta” jika ingin menarik data terbaru.</td></tr>';
 }
 function renderBrands() {
   const search = ($('#brandSearch') && $('#brandSearch').value || '').toLowerCase();
