@@ -182,6 +182,22 @@ async function syncStaleMetaConnections(force) {
         }
         adsetUrl = body.paging && body.paging.next ? new URL(body.paging.next) : null;
       }
+      let adsUrl = new URL('https://graph.facebook.com/' + graph + '/' + connection.ad_account_id + '/ads');
+      adsUrl.searchParams.set('fields', 'id,name,campaign_id,adset_id,creative{id,name,title,body,thumbnail_url,image_url,object_story_spec},effective_status');
+      adsUrl.searchParams.set('limit', '500');
+      adsUrl.searchParams.set('access_token', accessToken);
+      while (adsUrl) {
+        const body = await graphGet(adsUrl.toString());
+        for (const ad of body.data || []) {
+          if (!ad.id || !ad.adset_id) continue;
+          const creative = ad.creative || {};
+          await pool.query(
+            'INSERT INTO public.ad_creative_assets (brand_id,connection_id,campaign_id,campaign_name,adset_id,ad_id,ad_name,creative_id,creative_name,creative_title,creative_body,thumbnail_url,image_url,object_story_spec,effective_status,fetched_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14::jsonb,$15,now()) ON CONFLICT (connection_id,ad_id) DO UPDATE SET campaign_id=EXCLUDED.campaign_id,campaign_name=EXCLUDED.campaign_name,adset_id=EXCLUDED.adset_id,ad_name=EXCLUDED.ad_name,creative_id=EXCLUDED.creative_id,creative_name=EXCLUDED.creative_name,creative_title=EXCLUDED.creative_title,creative_body=EXCLUDED.creative_body,thumbnail_url=EXCLUDED.thumbnail_url,image_url=EXCLUDED.image_url,object_story_spec=EXCLUDED.object_story_spec,effective_status=EXCLUDED.effective_status,fetched_at=now()',
+            [connection.brand_id, connection.id, ad.campaign_id || (ad.campaign && ad.campaign.id) || '', (ad.campaign && ad.campaign.name) || '', ad.adset_id, ad.id, ad.name || '', creative.id || null, creative.name || '', creative.title || '', creative.body || '', creative.thumbnail_url || null, creative.image_url || null, JSON.stringify(creative.object_story_spec || {}), ad.effective_status || '']
+          );
+        }
+        adsUrl = body.paging && body.paging.next ? new URL(body.paging.next) : null;
+      }
       await pool.query('UPDATE public.meta_connections SET last_synced_at=now() WHERE id=$1', [connection.id]);
       console.log('Synced Meta insights for ' + connection.ad_account_id);
     } catch (error) {
@@ -347,7 +363,9 @@ app.get('/api/dashboard', async function (req, res) {
     campaigns = campaignResult.rows.map(function (row) { return { brand_id: String(row.brand_id), brand_name: row.brand_name, campaign_id: row.campaign_id, campaign_name: row.campaign_name, spend: Number(row.spend || 0), impressions: Number(row.impressions || 0), clicks: Number(row.clicks || 0), ctr: Number(row.ctr || 0) }; });
     const adsetResult = await pool.query('SELECT b.id AS brand_id,b.name AS brand_name,am.campaign_id,am.campaign_name,am.adset_id,am.adset_name,SUM(am.spend)::numeric AS spend,SUM(am.impressions)::bigint AS impressions,SUM(am.link_clicks)::bigint AS clicks,CASE WHEN SUM(am.impressions)>0 THEN 100.0*SUM(am.link_clicks)/SUM(am.impressions) ELSE 0 END AS ctr FROM public.adset_daily_metrics am JOIN public.brands b ON b.id=am.brand_id WHERE am.day BETWEEN $1::date AND $2::date GROUP BY b.id,b.name,b.created_at,am.campaign_id,am.campaign_name,am.adset_id,am.adset_name ORDER BY b.created_at,am.campaign_name,SUM(am.spend) DESC', [start, end]);
     adsets = adsetResult.rows.map(function (row) { return { brand_id: String(row.brand_id), brand_name: row.brand_name, campaign_id: row.campaign_id, campaign_name: row.campaign_name, adset_id: row.adset_id, adset_name: row.adset_name, spend: Number(row.spend || 0), impressions: Number(row.impressions || 0), clicks: Number(row.clicks || 0), ctr: Number(row.ctr || 0) }; });
-    return json(res, 200, { start: start, end: end, previousStart: previousStart, previousEnd: previousEnd, brands: brands, totals: totals, dailyClicks: dailyClicks, campaigns: campaigns, adsets: adsets, note: 'Data dihitung dari akun Meta yang sudah tersambung. Pengunjung website perlu integrasi GA4.' });
+    const creativeResult = await pool.query('SELECT DISTINCT ON (ca.connection_id,ca.ad_id) ca.brand_id,b.name AS brand_name,ca.campaign_id,ca.campaign_name,ca.adset_id,am.adset_name,ca.ad_id,ca.ad_name,ca.creative_id,ca.creative_name,ca.creative_title,ca.creative_body,ca.thumbnail_url,ca.image_url,ca.object_story_spec,ca.effective_status FROM public.ad_creative_assets ca JOIN public.brands b ON b.id=ca.brand_id JOIN public.adset_daily_metrics am ON am.connection_id=ca.connection_id AND am.adset_id=ca.adset_id AND am.day BETWEEN $1::date AND $2::date WHERE ca.fetched_at >= now()-interval \'180 days\' ORDER BY ca.connection_id,ca.ad_id,ca.fetched_at DESC', [start, end]);
+    const creatives = creativeResult.rows.map(function (row) { return { brand_id: String(row.brand_id), brand_name: row.brand_name, campaign_id: row.campaign_id, campaign_name: row.campaign_name, adset_id: row.adset_id, adset_name: row.adset_name, ad_id: row.ad_id, ad_name: row.ad_name, creative_id: row.creative_id, creative_name: row.creative_name, creative_title: row.creative_title, creative_body: row.creative_body, thumbnail_url: row.thumbnail_url, image_url: row.image_url, object_story_spec: row.object_story_spec || {}, effective_status: row.effective_status }; });
+    return json(res, 200, { start: start, end: end, previousStart: previousStart, previousEnd: previousEnd, brands: brands, totals: totals, dailyClicks: dailyClicks, campaigns: campaigns, adsets: adsets, creatives: creatives, note: 'Data dihitung dari akun Meta yang sudah tersambung. Pengunjung website perlu integrasi GA4.' });
   } catch (error) { console.error(error); return json(res, 500, { error: 'Gagal memuat metrik dashboard.' }); }
 });
 
