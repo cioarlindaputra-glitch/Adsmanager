@@ -86,6 +86,9 @@ async function admin(req, res, next) {
     if (user.authProvider === 'mowy') {
       const adminEmail = (process.env.ADMIN_EMAIL || '').trim().toLowerCase();
       if (!adminEmail || !user.email || user.email.toLowerCase() !== adminEmail) return json(res, 403, { error: 'Akun Mowy ini belum mendapat akses admin Instagram.' });
+      const linked = await pool.query('SELECT p.id,p.role FROM public.profiles p JOIN neon_auth."user" u ON u.id=p.id WHERE lower(u.email)=lower($1) LIMIT 1', [user.email]);
+      if (!linked.rows[0] || linked.rows[0].role !== 'admin') return json(res, 403, { error: 'Akun admin Mowy belum tertaut ke profil Instagram.' });
+      user.databaseUserId = linked.rows[0].id;
     } else {
       const profile = await ensureProfile(user);
       if (profile.role !== 'admin') return json(res, 403, { error: 'Akun ini belum mendapat akses admin.' });
@@ -398,7 +401,7 @@ app.post('/api/social-brands', admin, async function (req, res) {
   const shortName = String(req.body.short_name || name.slice(0, 3)).trim().slice(0, 3).toUpperCase();
   if (!name) return json(res, 400, { error: 'Nama brand sosial wajib diisi.' });
   try {
-    const result = await pool.query('INSERT INTO public.social_brands (name,short_name,created_by) VALUES ($1,$2,$3) RETURNING id,name,short_name', [name, shortName, req.user.authProvider === 'mowy' ? null : req.user.id]);
+    const result = await pool.query('INSERT INTO public.social_brands (name,short_name,created_by) VALUES ($1,$2,$3) RETURNING id,name,short_name', [name, shortName, req.user.databaseUserId || req.user.id]);
     return json(res, 201, { brand: result.rows[0] });
   } catch (error) { return json(res, 400, { error: 'Brand sosial gagal ditambahkan.' }); }
 });
@@ -522,7 +525,7 @@ app.get('/api/instagram/connect/:brandId', admin, async function (req, res) {
     const exists = await pool.query('SELECT 1 FROM public.social_brands WHERE id=$1', [req.params.brandId]);
     if (!exists.rowCount) return json(res, 404, { error: 'Brand sosial tidak ditemukan.' });
     const stateId = crypto.randomBytes(20).toString('hex');
-    const payload = Buffer.from(JSON.stringify({ socialBrandId: req.params.brandId, userId: req.user.id, authProvider: req.user.authProvider || 'neon', stateId: stateId, integration: 'instagram_unified', exp: Date.now() + 600000 })).toString('base64url');
+    const payload = Buffer.from(JSON.stringify({ socialBrandId: req.params.brandId, userId: req.user.databaseUserId || req.user.id, authProvider: 'neon', stateId: stateId, integration: 'instagram_unified', exp: Date.now() + 600000 })).toString('base64url');
     const sig = crypto.createHmac('sha256', process.env.META_APP_SECRET).update(payload).digest('base64url');
     const redirect = new URL('https://www.facebook.com/' + graph + '/dialog/oauth');
     redirect.searchParams.set('client_id', process.env.META_APP_ID);
