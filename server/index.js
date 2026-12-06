@@ -424,12 +424,46 @@ app.get('/api/social', async function (req, res) {
       "GROUP BY b.id ORDER BY b.created_at",
       [start, end]
     );
+    const mediaCounts = new Map();
+    const connections = await pool.query(
+      'SELECT b.id AS brand_id,c.ig_user_id,c.encrypted_access_token,c.auth_provider FROM public.social_brands b JOIN public.instagram_connections c ON c.social_brand_id=b.id'
+    );
+    const startTime = new Date(start + 'T00:00:00Z').getTime();
+    const endTime = new Date(end + 'T23:59:59.999Z').getTime();
+    for (const connection of connections.rows) {
+      let count = 0;
+      let available = true;
+      try {
+        const accessToken = decrypt(connection.encrypted_access_token);
+        const host = connection.auth_provider === 'instagram' ? 'https://graph.instagram.com/' : 'https://graph.facebook.com/';
+        let mediaUrl = new URL(host + graph + '/' + connection.ig_user_id + '/media');
+        mediaUrl.searchParams.set('fields', 'id,timestamp,media_type,permalink');
+        mediaUrl.searchParams.set('limit', '100');
+        mediaUrl.searchParams.set('access_token', accessToken);
+        let pages = 0;
+        let reachedEarlierMedia = false;
+        while (mediaUrl && pages++ < 20 && !reachedEarlierMedia) {
+          const mediaPage = await graphGet(mediaUrl.toString());
+          for (const item of mediaPage.data || []) {
+            const publishedAt = Date.parse(item.timestamp || '');
+            if (Number.isFinite(publishedAt) && publishedAt >= startTime && publishedAt <= endTime) count++;
+            else if (Number.isFinite(publishedAt) && publishedAt < startTime) reachedEarlierMedia = true;
+          }
+          mediaUrl = !reachedEarlierMedia && mediaPage.paging && mediaPage.paging.next ? new URL(mediaPage.paging.next) : null;
+        }
+      } catch (mediaError) {
+        available = false;
+        console.error('Instagram published content count failed for ' + connection.ig_user_id + ':', mediaError.message);
+      }
+      mediaCounts.set(String(connection.brand_id), available ? count : null);
+    }
     const brands = result.rows.map(function (row) {
       return Object.assign({}, row, {
         reach: row.reach === null ? null : Number(row.reach),
         interactions: row.interactions === null ? null : Number(row.interactions),
         profile_links_taps: row.profile_links_taps === null ? null : Number(row.profile_links_taps),
-        engagement_pct: row.engagement_pct === null ? null : Number(row.engagement_pct)
+        engagement_pct: row.engagement_pct === null ? null : Number(row.engagement_pct),
+        published_content: row.connected ? (mediaCounts.get(String(row.id)) ?? null) : null
       });
     });
     return json(res, 200, { start: start, end: end, brands: brands });
