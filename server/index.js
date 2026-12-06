@@ -12,6 +12,7 @@ const required = ['DATABASE_URL','NEON_AUTH_BASE_URL','NEON_AUTH_JWKS_URL','APP_
 const missing = required.filter(function (key) { return !process.env[key]; });
 const pool = process.env.DATABASE_URL ? new Pool({ connectionString: process.env.DATABASE_URL, max: 5, idleTimeoutMillis: 30000 }) : null;
 const jwks = process.env.NEON_AUTH_JWKS_URL ? createRemoteJWKSet(new URL(process.env.NEON_AUTH_JWKS_URL)) : null;
+const mowyJwks = process.env.MOWY_SUPABASE_AUTH_JWKS_URL ? createRemoteJWKSet(new URL(process.env.MOWY_SUPABASE_AUTH_JWKS_URL)) : null;
 const tokenKey = process.env.META_TOKEN_ENCRYPTION_KEY && /^[a-f0-9]{64}$/i.test(process.env.META_TOKEN_ENCRYPTION_KEY) ? Buffer.from(process.env.META_TOKEN_ENCRYPTION_KEY, 'hex') : null;
 const graph = process.env.META_GRAPH_VERSION;
 
@@ -48,11 +49,22 @@ function encrypt(value) {
   return [iv.toString('base64url'), cipher.getAuthTag().toString('base64url'), body.toString('base64url')].join('.');
 }
 async function currentUser(req) {
-  const token = (req.headers.authorization || '').replace(/^Bearer\s+/i, '');
-  if (!token || !jwks) return null;
-  const result = await jwtVerify(token, jwks, { issuer: new URL(process.env.NEON_AUTH_BASE_URL).origin, algorithms: ['EdDSA'] });
-  const payload = result.payload;
-  if (!payload.sub) return null;
+  const token = (req.headers.authorization || '').replace(/^Bearer\\s+/i, '');
+  if (!token) return null;
+  let payload = null;
+  if (jwks) {
+    try {
+      const result = await jwtVerify(token, jwks, { issuer: new URL(process.env.NEON_AUTH_BASE_URL).origin, algorithms: ['EdDSA'] });
+      payload = result.payload;
+    } catch {}
+  }
+  if (!payload && mowyJwks && process.env.MOWY_SUPABASE_AUTH_ISSUER) {
+    try {
+      const result = await jwtVerify(token, mowyJwks, { issuer: process.env.MOWY_SUPABASE_AUTH_ISSUER, algorithms: ['ES256', 'RS256'] });
+      payload = result.payload;
+    } catch {}
+  }
+  if (!payload || !payload.sub) return null;
   return { id: String(payload.sub), email: typeof payload.email === 'string' ? payload.email : null, name: typeof payload.name === 'string' ? payload.name : null };
 }
 async function ensureProfile(user) {
