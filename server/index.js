@@ -20,8 +20,9 @@ app.use(helmet({ contentSecurityPolicy: false }));
 app.use(express.json({ limit: '100kb' }));
 app.use(express.urlencoded({ extended: false }));
 app.use(function (req, res, next) {
-  const origin = process.env.APP_ORIGIN;
-  if (origin && req.headers.origin === origin) {
+  const origin = req.headers.origin || '';
+  const allowedOrigins = new Set([process.env.APP_ORIGIN, ...(process.env.MOWY_APP_ORIGINS || '').split(',').map(function (item) { return item.trim(); })].filter(Boolean));
+  if (allowedOrigins.has(origin)) {
     res.setHeader('Access-Control-Allow-Origin', origin);
     res.setHeader('Vary', 'Origin');
     res.setHeader('Access-Control-Allow-Headers', 'Authorization,Content-Type');
