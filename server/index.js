@@ -86,8 +86,10 @@ async function admin(req, res, next) {
     if (user.authProvider === 'mowy') {
       const adminEmail = (process.env.ADMIN_EMAIL || '').trim().toLowerCase();
       if (!adminEmail || !user.email || user.email.toLowerCase() !== adminEmail) return json(res, 403, { error: 'Akun Mowy ini belum mendapat akses admin Instagram.' });
-      const linked = await pool.query('SELECT p.id,p.role FROM public.profiles p JOIN neon_auth."user" u ON u.id=p.id WHERE lower(u.email)=lower($1) LIMIT 1', [user.email]);
-      if (!linked.rows[0] || linked.rows[0].role !== 'admin') return json(res, 403, { error: 'Akun admin Mowy belum tertaut ke profil Instagram.' });
+      const profileId = (process.env.MOWY_ADMIN_PROFILE_ID || '').trim();
+      if (!profileId) return json(res, 503, { error: 'Profil admin Mowy belum dikonfigurasi untuk Instagram.' });
+      const linked = await pool.query('SELECT id,role FROM public.profiles WHERE id=$1 LIMIT 1', [profileId]);
+      if (!linked.rows[0] || linked.rows[0].role !== 'admin') return json(res, 403, { error: 'Profil admin Mowy belum tertaut ke akun Instagram.' });
       user.databaseUserId = linked.rows[0].id;
     } else {
       const profile = await ensureProfile(user);
