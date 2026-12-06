@@ -51,21 +51,23 @@ function encrypt(value) {
 async function currentUser(req) {
   const token = (req.headers.authorization || '').replace(/^Bearer\s+/i, '');
   if (!token) return null;
-  let payload = null;
+  let payload = null, authProvider = null;
   if (jwks) {
     try {
       const result = await jwtVerify(token, jwks, { issuer: new URL(process.env.NEON_AUTH_BASE_URL).origin, algorithms: ['EdDSA'] });
       payload = result.payload;
+      authProvider = 'neon';
     } catch {}
   }
   if (!payload && mowyJwks && process.env.MOWY_SUPABASE_AUTH_ISSUER) {
     try {
       const result = await jwtVerify(token, mowyJwks, { issuer: process.env.MOWY_SUPABASE_AUTH_ISSUER, algorithms: ['ES256', 'RS256'] });
       payload = result.payload;
+      authProvider = 'mowy';
     } catch {}
   }
   if (!payload || !payload.sub) return null;
-  return { id: String(payload.sub), email: typeof payload.email === 'string' ? payload.email : null, name: typeof payload.name === 'string' ? payload.name : null };
+  return { id: String(payload.sub), email: typeof payload.email === 'string' ? payload.email : null, name: typeof payload.name === 'string' ? payload.name : null, authProvider: authProvider };
 }
 async function ensureProfile(user) {
   const adminEmail = (process.env.ADMIN_EMAIL || '').trim().toLowerCase();
@@ -81,8 +83,13 @@ async function admin(req, res, next) {
     if (!pool) return json(res, 503, { error: 'Database Neon belum dikonfigurasi' });
     const user = await currentUser(req);
     if (!user) return json(res, 401, { error: 'Login admin diperlukan' });
-    const profile = await ensureProfile(user);
-    if (profile.role !== 'admin') return json(res, 403, { error: 'Akun ini belum mendapat akses admin.' });
+    if (user.authProvider === 'mowy') {
+      const adminEmail = (process.env.ADMIN_EMAIL || '').trim().toLowerCase();
+      if (!adminEmail || !user.email || user.email.toLowerCase() !== adminEmail) return json(res, 403, { error: 'Akun Mowy ini belum mendapat akses admin Instagram.' });
+    } else {
+      const profile = await ensureProfile(user);
+      if (profile.role !== 'admin') return json(res, 403, { error: 'Akun ini belum mendapat akses admin.' });
+    }
     req.user = user;
     return next();
   } catch (error) {
@@ -120,7 +127,7 @@ async function completeInstagramDirectOAuth(state, code) {
   const expires = longToken.expires_in ? new Date(Date.now() + Number(longToken.expires_in) * 1000).toISOString() : null;
   await pool.query(
     "INSERT INTO public.instagram_connections (brand_id,social_brand_id,ig_user_id,ig_username,page_id,page_name,encrypted_access_token,token_expires_at,connected_by,auth_provider) VALUES (NULL,$1,$2,$3,'','',$4,$5,$6,'instagram') ON CONFLICT (social_brand_id,ig_user_id) DO UPDATE SET ig_username=EXCLUDED.ig_username,page_id='',page_name='',encrypted_access_token=EXCLUDED.encrypted_access_token,token_expires_at=EXCLUDED.token_expires_at,connected_by=EXCLUDED.connected_by,auth_provider='instagram',last_synced_at=NULL",
-    [state.socialBrandId, igUserId, String(profile.username || igUserId), encrypt(accessToken), expires, state.userId]
+    [state.socialBrandId, igUserId, String(profile.username || igUserId), encrypt(accessToken), expires, state.authProvider === 'mowy' ? null : state.userId]
   );
   const origin = String(process.env.APP_ORIGIN || '/').replace(/&/g, '&amp;').replace(/\"/g, '&quot;');
   return '<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Instagram tersambung</title><style>body{font:16px system-ui;background:#0b1018;color:#eee;max-width:600px;margin:10vh auto;padding:24px}a{color:#c4f36b}</style><h2>Akun Instagram @' + htmlEscape(profile.username || igUserId) + ' berhasil tersambung.</h2><p>Tutup halaman ini atau kembali ke dashboard untuk memuat insight.</p><p><a href="' + origin + '">Kembali ke dashboard</a></p>';
@@ -222,10 +229,7 @@ async function syncStaleMetaConnections(force) {
 
 let instagramMetricsSchemaReady;
 async function ensureInstagramMetricsSchema() {
-  if (!instagramMetricsSchemaReady) {
-    instagramMetricsSchemaReady = pool.query('ALTER TABLE public.instagram_daily_metrics ADD COLUMN IF NOT EXISTS profile_links_taps bigint NOT NULL DEFAULT 0');
-  }
-  return instagramMetricsSchemaReady;
+  return Promise.resolve();
 }
 
 let nextInstagramSyncAt = 0;
@@ -250,18 +254,18 @@ async function syncInstagramConnections() {
       }
       const host = connection.auth_provider === 'instagram' ? 'https://graph.instagram.com/' : 'https://graph.facebook.com/';
       const byDay = new Map();
-      for (const metricName of ['reach', 'total_interactions', 'profile_links_taps']) {
+      for (const metricName of ['reach', 'total_interactions', 'profile_views']) {
         const insightParams = {
           metric: metricName, period: 'day', since: since, until: until, access_token: accessToken
         };
         if (metricName !== 'reach') insightParams.metric_type = 'total_value';
         const body = await graphGet(host + graph + '/' + connection.ig_user_id + '/insights', insightParams);
         for (const metric of body.data || []) {
-          const column = metric.name === 'reach' ? 'reach' : metric.name === 'total_interactions' ? 'interactions' : metric.name === 'profile_links_taps' ? 'profile_links_taps' : null;
+          const column = metric.name === 'reach' ? 'reach' : metric.name === 'total_interactions' ? 'interactions' : metric.name === 'profile_views' ? 'profile_views' : null;
           if (!column) continue;
           for (const point of metric.values || []) {
             const day = point.end_time ? new Date(point.end_time).toISOString().slice(0, 10) : untilDate;
-            if (!byDay.has(day)) byDay.set(day, { reach: 0, interactions: 0, profile_links_taps: 0 });
+            if (!byDay.has(day)) byDay.set(day, { reach: 0, interactions: 0, profile_views: 0 });
             byDay.get(day)[column] = Number(point.value || 0);
           }
           if (!(metric.values || []).length && metric.total_value && metric.total_value.value !== undefined) {
@@ -272,8 +276,8 @@ async function syncInstagramConnections() {
       }
       for (const [day, values] of byDay) {
         await pool.query(
-          'INSERT INTO public.instagram_daily_metrics (brand_id,connection_id,day,reach,interactions,profile_links_taps,fetched_at) VALUES ($1,$2,$3,$4,$5,$6,now()) ON CONFLICT (connection_id,day) DO UPDATE SET reach=EXCLUDED.reach,interactions=EXCLUDED.interactions,profile_links_taps=EXCLUDED.profile_links_taps,fetched_at=now()',
-          [connection.brand_id, connection.id, day, values.reach, values.interactions, values.profile_links_taps]
+          'INSERT INTO public.instagram_daily_metrics (brand_id,connection_id,day,reach,interactions,profile_views,fetched_at) VALUES ($1,$2,$3,$4,$5,$6,now()) ON CONFLICT (connection_id,day) DO UPDATE SET reach=EXCLUDED.reach,interactions=EXCLUDED.interactions,profile_views=EXCLUDED.profile_views,fetched_at=now()',
+          [connection.brand_id, connection.id, day, values.reach, values.interactions, values.profile_views]
         );
       }
       await pool.query('UPDATE public.instagram_connections SET last_synced_at=now() WHERE id=$1', [connection.id]);
@@ -394,7 +398,7 @@ app.post('/api/social-brands', admin, async function (req, res) {
   const shortName = String(req.body.short_name || name.slice(0, 3)).trim().slice(0, 3).toUpperCase();
   if (!name) return json(res, 400, { error: 'Nama brand sosial wajib diisi.' });
   try {
-    const result = await pool.query('INSERT INTO public.social_brands (name,short_name,created_by) VALUES ($1,$2,$3) RETURNING id,name,short_name', [name, shortName, req.user.id]);
+    const result = await pool.query('INSERT INTO public.social_brands (name,short_name,created_by) VALUES ($1,$2,$3) RETURNING id,name,short_name', [name, shortName, req.user.authProvider === 'mowy' ? null : req.user.id]);
     return json(res, 201, { brand: result.rows[0] });
   } catch (error) { return json(res, 400, { error: 'Brand sosial gagal ditambahkan.' }); }
 });
@@ -418,7 +422,7 @@ app.get('/api/social', async function (req, res) {
     if (!pool) return json(res, 503, { error: 'Database Neon belum dikonfigurasi' });
     try {
       const user = await currentUser(req);
-      if (user && (await ensureProfile(user)).role === 'admin') await syncInstagramConnections();
+      if (user && (user.authProvider === 'mowy' ? user.email && user.email.toLowerCase() === (process.env.ADMIN_EMAIL || '').trim().toLowerCase() : (await ensureProfile(user)).role === 'admin')) await syncInstagramConnections();
     } catch (syncError) { console.error('Instagram sync check failed:', syncError.message); }
     const end = req.query.end;
     const start = req.query.start;
@@ -429,7 +433,7 @@ app.get('/api/social', async function (req, res) {
       "SELECT b.id,b.name,b.short_name,COALESCE(bool_or(c.id IS NOT NULL),false) AS connected, " +
       "CASE WHEN COUNT(m.id)>0 THEN SUM(m.reach)::bigint ELSE NULL END AS reach, " +
       "CASE WHEN COUNT(m.id)>0 THEN SUM(m.interactions)::bigint ELSE NULL END AS interactions, " +
-      "CASE WHEN COUNT(m.id)>0 THEN SUM(m.profile_links_taps)::bigint ELSE NULL END AS profile_links_taps, " +
+      "CASE WHEN COUNT(m.id)>0 THEN SUM(m.profile_views)::bigint ELSE NULL END AS profile_views, " +
       "CASE WHEN COUNT(m.id)>0 AND SUM(m.reach)>0 THEN 100.0*SUM(m.interactions)/SUM(m.reach) ELSE NULL END AS engagement_pct, " +
       "MAX(c.ig_username) AS instagram_username,MAX(c.last_synced_at) AS last_synced_at " +
       "FROM public.social_brands b LEFT JOIN public.instagram_connections c ON c.social_brand_id=b.id " +
@@ -474,7 +478,7 @@ app.get('/api/social', async function (req, res) {
       return Object.assign({}, row, {
         reach: row.reach === null ? null : Number(row.reach),
         interactions: row.interactions === null ? null : Number(row.interactions),
-        profile_links_taps: row.profile_links_taps === null ? null : Number(row.profile_links_taps),
+        profile_views: row.profile_views === null ? null : Number(row.profile_views),
         engagement_pct: row.engagement_pct === null ? null : Number(row.engagement_pct),
         published_content: row.connected ? (mediaCounts.get(String(row.id)) ?? null) : null
       });
@@ -518,7 +522,7 @@ app.get('/api/instagram/connect/:brandId', admin, async function (req, res) {
     const exists = await pool.query('SELECT 1 FROM public.social_brands WHERE id=$1', [req.params.brandId]);
     if (!exists.rowCount) return json(res, 404, { error: 'Brand sosial tidak ditemukan.' });
     const stateId = crypto.randomBytes(20).toString('hex');
-    const payload = Buffer.from(JSON.stringify({ socialBrandId: req.params.brandId, userId: req.user.id, stateId: stateId, integration: 'instagram_unified', exp: Date.now() + 600000 })).toString('base64url');
+    const payload = Buffer.from(JSON.stringify({ socialBrandId: req.params.brandId, userId: req.user.id, authProvider: req.user.authProvider || 'neon', stateId: stateId, integration: 'instagram_unified', exp: Date.now() + 600000 })).toString('base64url');
     const sig = crypto.createHmac('sha256', process.env.META_APP_SECRET).update(payload).digest('base64url');
     const redirect = new URL('https://www.facebook.com/' + graph + '/dialog/oauth');
     redirect.searchParams.set('client_id', process.env.META_APP_ID);
@@ -576,7 +580,7 @@ app.get('/api/meta/callback', async function (req, res) {
           return { id: String(account.id), username: String(account.username || account.id), account_type: String(account.account_type || 'PROFESSIONAL'), page_id: '', page_name: '', auth_provider: 'unified' };
         });
         if (!accounts.length) return res.status(400).send('Tidak ada akun Instagram yang diberikan ke konfigurasi ini. Periksa Business Portfolio dan aset Instagram yang dipilih.');
-        await pool.query("INSERT INTO public.meta_oauth_pending (state_id,brand_id,social_brand_id,connected_by,encrypted_access_token,token_expires_at,accounts,expires_at) VALUES ($1,NULL,$2,$3,$4,NULL,$5::jsonb,now()+interval '10 minutes')", [state.stateId, state.socialBrandId, state.userId, encrypt(token), JSON.stringify(accounts)]);
+        await pool.query("INSERT INTO public.meta_oauth_pending (state_id,brand_id,social_brand_id,connected_by,encrypted_access_token,token_expires_at,accounts,expires_at) VALUES ($1,NULL,$2,$3,$4,NULL,$5::jsonb,now()+interval '10 minutes')", [state.stateId, state.socialBrandId, state.authProvider === 'mowy' ? null : state.userId, encrypt(token), JSON.stringify(accounts)]);
         const options = accounts.map(function (account) {
           return '<option value="' + htmlEscape(account.id) + '">' + htmlEscape('@' + account.username) + '</option>';
         }).join('');
