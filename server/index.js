@@ -534,6 +534,7 @@ app.get('/api/instagram/connect/:brandId', admin, async function (req, res) {
     redirect.searchParams.set('redirect_uri', process.env.META_OAUTH_REDIRECT_URI);
     redirect.searchParams.set('state', payload + '.' + sig);
     redirect.searchParams.set('config_id', process.env.INSTAGRAM_UNIFIED_CONFIG_ID);
+    if (req.query.switch_account === '1') redirect.searchParams.set('auth_type', 'reauthenticate');
     redirect.searchParams.set('response_type', 'code');
     return json(res, 200, { url: redirect.toString() });
   } catch (error) {
